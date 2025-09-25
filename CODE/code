@@ -1,0 +1,388 @@
+The weights of PWAS can be publicly downloaded from the following website:
+http://nilanjanchatterjeelab.org/pwas/
+
+Codes of PWAS in linux:
+Step 1: # GWAS summary data QC using ldsc
+../1.software/1.ldsc/munge_sumstats.py --sumstats ../3.gwas-data/NAFLD_hg19.gwas --chunksize 500000 --ignore BETA --out ../3.gwas-data/NAFLD_hg19
+
+Step 2: # PWAS analysis
+for c in `seq 1 22`
+do
+Rscript ../1.software/2.pwas/scripts/PWAS.assoc_test.R \
+--sumstats ../3.gwas-data/NAFLD_hg19.sumstats.gz \
+--weights ../1.software/2.pwas/PWAS_EA/Plasma_Protein_EA_hg19-correction.pos \
+--weights_dir ../1.software/2.pwas/PWAS_EA/Plasma_Protein_weights_EA/ \
+--ref_ld_chr ../1.software/2.pwas/LDref/EUR/chr  \
+--chr ${c}  \
+--out ../4.res-pwas/ NAFLD_hg19-${c}
+done
+ 
+Codes of MR analysis:
+rm(list=ls())
+library(dplyr)
+library(data.table)
+library(TwoSampleMR)
+library(ieugwasr)
+library(MendelianRandomization)
+setwd("E:/00000_Shared_ubantu/PWAS/")
+file = list.files("./2.pqtl-data/EA/")
+for (l in 1:length(file)){
+  setwd("E:/00000_Shared_ubantu/PWAS/")
+  data = data.table::fread(sprintf("./2.pqtl-data/EA/%s",
+                                   file[l]),header = T)
+  data1 = data[data$REF == data$A1,]
+  data2 = data[data$ALT == data$A1,]
+  data1 = data1[,c("ID","#CHROM","POS","REF","ALT",
+                   "BETA","SE","P","OBS_CT","A1_FREQ")]
+  colnames(data1) = c("SNP","CHR","BP","A1","A2",
+                      "BETA","SE","P","N","MAF")
+  data2 = data2[,c("ID","#CHROM","POS","ALT",
+                   "REF","BETA","SE","P","OBS_CT","A1_FREQ")]
+  colnames(data2) = c("SNP","CHR","BP","A1","A2",
+                      "BETA","SE","P","N","MAF")
+  data = rbind(data1,data2)
+  sig = data[data$P<1e-5,]
+  if (length(sig$SNP)>0){
+  exp_dat <- format_data(sig, 
+                         snp_col = "SNP", 
+                         beta_col = "BETA", 
+                         se_col = "SE", 
+                         effect_allele_col = "A1", 
+                         other_allele_col = "A2", 
+                         eaf_col = "MAF",
+                         samplesize_col = "N")
+  setwd("E:/1000G/g1000_eur")
+  a <- ld_clump(dplyr::tibble(rsid=exp_dat$SNP,
+                              pval=exp_dat$pval.exposure,
+                              id=exp_dat$id.exposure),
+                  clump_kb = 1000,
+                  clump_r2 = 0.01,
+                  clump_p = 0.99,
+                  bfile="g1000_eur",
+                  plink_bin = "plink.exe",
+                  pop = "EUR")
+  exp_dat <- exp_dat[which(exp_dat$SNP%in%a$rsid), ]
+  if (length(exp_dat$SNP)>0){
+    write.table(exp_dat,sprintf("E:/00000_Shared_ubantu/PWAS/5.res-mr/IV/%s",
+                                file[l]),
+                row.names = F,quote = F,sep = "\t")
+    print(sprintf("%s %s %s",l,file[l],length(exp_dat$SNP)))
+  }
+  }
+}
+setwd("J:/PWAS5000/Project-MR/")
+
+file = list.files("./2.pqtl-data/IV/")
+MR_steiger = data.frame()
+
+NUM <- data.frame(matrix(NA,length(file),3))
+colnames(NUM) <- c("ID","raw_num","use_num")
+
+for (l in 1:length(file)){
+  exp_dat = data.table::fread(sprintf("./2.pqtl-data/IV/%s",file[l]),header = T)
+  out_dat <- try(read_outcome_data(snps = exp_dat$SNP,
+                               filename = "./3.gwas-data/GCST90013410_buildGRCh37.tsv",
+                               sep = "\t", 
+                               snp_col = "SNP", 
+                               beta_col = "BETA", 
+                               se_col = "SE",
+                               effect_allele_col = "A1", 
+                               other_allele_col = "A2",
+                               pval_col = "P", 
+                               eaf_col = "FE",
+                               samplesize_col = "N"))
+  if("try-error" %in% class(out_dat)){
+    next
+  }
+  dat <- harmonise_data(exp_dat,out_dat,action = 2) 
+  if (length(dat$SNP)>0){
+  
+    write.table(dat,sprintf("./4.res-mr/data/%s",file[l]),row.names = F,quote = F,sep = "\t")
+    mr_steiger <- directionality_test(dat)
+    mr_steiger$pro = file[l]
+    mr_steiger$Trait = "Trait"
+    MR_steiger = rbind(MR_steiger,mr_steiger)
+    NUM[l,1] = file[l]
+    NUM[l,2] = length(exp_dat$SNP)
+    NUM[l,3] = length(dat$SNP)
+    print(sprintf("%s %s %s",file[l],length(exp_dat$SNP),length(dat$SNP)))
+  }
+}
+write.table(MR_steiger,"./4.res-mr/MR_steiger",row.names = F,quote = F,sep = "\t")
+
+rm(list=ls())
+library(dplyr)
+library(data.table)
+library(TwoSampleMR)
+library(ieugwasr)
+library(MendelianRandomization)
+setwd("J:/PWAS5000/Project-MR/")
+
+gwas = data.table::fread("./3.gwas-data/FL.tsv",header = T)
+
+file = list.files("./2.pqtl-data/IV/")
+DATA = data.table()
+
+for (l in 1:length(file)){
+  
+  data = data.table::fread(sprintf("./2.pqtl-data/IV/%s",file[l]),header = T)
+  data = data[,c("SNP","effect_allele.exposure","other_allele.exposure","beta.exposure","se.exposure","pval.exposure","samplesize.exposure","eaf.exposure")]
+  colnames(data) = c("SNP","A1","A2","BETA","SE","P","N","MAF")
+  data$ID = file[l]
+  DATA = rbind(DATA,data)
+  print(l)
+} 
+
+x_y = merge(DATA,gwas,by="SNP")   
+x_y = x_y %>% filter((A1.x==A1.y & A2.x==A2.y)|(A1.x==A2.y & A2.x==A1.y)) 
+x_y = x_y %>% mutate(BETA.y = ifelse(A1.x==A1.y,BETA.y,-BETA.y))
+
+x_y = x_y[,c("SNP","CHR","BP","MAF","A1.x","A2.x","BETA.x","SE.x","P.x","N.x","BETA.y","SE.y","P.y","N.y","ID")]
+
+write.table(x_y,"./4.res-mr/data/mr_data",row.names = F,quote = F,sep = "\t")
+
+setwd("E:/00000_Shared_ubantu/PWAS/")
+
+pwas = data.table::fread("./4.res-pwas/pwas_FL.csv",header = T)
+pwas = pwas[pwas$PWAS.P<0.05,]
+pwas$seq_ID <- gsub(
+  pattern = ".*/(SeqId[^/]+)\\.wgt\\.RDat$", 
+  replacement = "\\1", 
+  x = pwas$FILE
+)
+
+pwas <- pwas %>%
+  relocate(24, .before = 1) 
+
+MR_steiger = data.frame()
+
+out_gwas <- fread("./3.gwas-data/UKB_AKI_splited_GRCH37")
+
+for (l in 1:length(pwas$FILE)) {
+  file_path <- sprintf("./5.res-mr/IV_all/%s.PHENO1.glm.linear", pwas[l, 1])
+  
+  # 使用 tryCatch 处理错误
+  exp_dat <- tryCatch({
+    fread(file_path, header = TRUE)
+  }, error = function(e) {
+    message(sprintf("文件 '%s' 不存在或不可读，跳过...", file_path))
+    return(NULL)
+  })
+  
+  # 如果成功读取数据，则进行后续处理
+  if (!is.null(exp_dat) && length(exp_dat$SNP) > 0) {
+    out_dat1 <- subset(out_gwas, out_gwas$SNP %in% exp_dat$SNP)
+        pos <- out_dat1[, c("SNP", "CHR", "BP")]
+    out_dat1$PHENO <- pwas[l, 1]
+    if (nrow(out_dat1) == 0) {
+      next
+    }
+    out_dat <- format_data(out_dat1,
+                           type = "outcome",
+                           phenotype_col = "PHENO",
+                           snp_col = "SNP",
+                           beta_col = "BETA",
+                           se_col = "SE",
+                           eaf_col = "EAF",
+                           pval_col = "P",
+                           effect_allele_col = "A1",
+                           other_allele_col = "A2",
+                           samplesize_col = "N")
+    dat <- harmonise_data(exp_dat, out_dat, action = 2)
+    dat <- merge(pos, dat, by = "SNP")
+    write.table(dat, sprintf("./5.res-mr/IV/%s", pwas[l, 1]), row.names = FALSE, quote = FALSE, sep = "\t")
+    
+    mr_steiger <- directionality_test(dat)
+    mr_steiger$pro <- as.character(pwas[l, 5])
+    mr_steiger$Trait <- as.character(pwas[l, 1])
+    MR_steiger <- rbind(MR_steiger, mr_steiger)
+    
+    print(sprintf("%s %s", pwas[l, 1], length(dat$SNP)))
+  }
+}
+
+write.table(MR_steiger,"./5.res-mr/MR_steiger/MR_steiger.csv",
+            row.names = F,quote = F,sep = ",")
+rm(list=ls())
+library(dplyr)
+library(data.table)
+library(dplyr)
+library(TwoSampleMR)
+library(ieugwasr)
+library(MendelianRandomization)
+setwd("E:/00000_Shared_ubantu/PWAS/5.res-mr/IV/")
+file = list.files("./")
+result1 <- data.frame(matrix(NA,133,13)) #here 124 is the number of proteins
+colnames(result1) <- c("method","beta","se","CILower","CIUpper",
+                       "OR","ORLower","ORUpper","pval",
+                       "file","num_SNP","F","PVE")
+result2 <- data.frame(matrix(NA,117,13))
+colnames(result2) <- c("method","beta","se","CILower","CIUpper",
+                       "OR","ORLower","ORUpper","pval",
+                       "file","num_SNP","F","PVE")
+result3 <- data.frame(matrix(NA,117,13))
+colnames(result3) <- c("method","beta","se","CILower","CIUpper",
+                       "OR","ORLower","ORUpper","pval",
+                       "file","num_SNP","F","PVE")
+n=4 #the digit of following estimates
+for (i in 1:length(file)){
+  
+  data = data.table::fread(sprintf("./%s",file[i]),header = T)
+  data = data[data$mr_keep==TRUE,]
+  data = data[,c("SNP","eaf.exposure","beta.exposure","beta.outcome","se.exposure","se.outcome","samplesize.exposure")]
+  colnames(data) = c("SNP","MAF","BETA.x","BETA.y","SE.x","SE.y","N")
+  
+  if(length(data$SNP)==0){
+    result1[i,1] <- "IVW"
+    result1[i,10] <-file[i]
+    result2[i,1] <- "EGGER"
+    result2[i,10] <- file[i]
+    result3[i,1] <- "INT"
+    result3[i,10] <- file[i]
+    next
+  }
+  data$pve = 2*(data$BETA.x^2)*data$MAF*(1-data$MAF)
+  R2 = sum(data$pve)
+  N <- max(data$N) 
+  k <- length(data$SNP)
+  Fstat <- R2*(N-k-1)/((1-R2)*k) 
+  print(c(file[i],R2,Fstat,length(data$SNP)))
+  
+  mr_input <- mr_input(bx = data$BETA.x, bxse = data$SE.x,by = data$BETA.y, byse = data$SE.y,snps = data$SNP)
+  
+  if (length(data$SNP)>0){
+    mr_ivw = MendelianRandomization::mr_ivw(mr_input,model = "random")
+    result1[i,1] <- "IVW"
+    result1[i,2] <- round(mr_ivw@Estimate,n)
+    result1[i,3] <- round(mr_ivw@StdError,n)
+    result1[i,4] <- round(mr_ivw@CILower,n)
+    result1[i,5] <- round(mr_ivw@CIUpper,n)
+    result1[i,6] <- round(exp(mr_ivw@Estimate),n)
+    result1[i,7] <- round(exp(mr_ivw@CILower),n)
+    result1[i,8] <- round(exp(mr_ivw@CIUpper),n)
+    result1[i,9] <- mr_ivw@Pvalue
+    result1[i,10] <- file[i]
+    result1[i,11] <- length(data$SNP)
+    result1[i,12] <- Fstat
+    result1[i,13] <- R2
+  }else{
+    result1[i,1] <- "IVW"
+    result1[i,10] <-file[i]
+  }
+  
+  if (length(data$SNP)>2){
+    MR_Egger = mr_egger(mr_input)
+    result2[i,1] <- "EGGER"
+    result2[i,2] <- round(MR_Egger@Estimate,n)
+    result2[i,3] <- round(MR_Egger@StdError.Est,n)
+    result2[i,4] <- round(MR_Egger@CILower.Est,n)
+    result2[i,5] <- round(MR_Egger@CIUpper.Est,n)
+    result2[i,6] <- round(exp(MR_Egger@Estimate),n)
+    result2[i,7] <- round(exp(MR_Egger@CILower.Est),n)
+    result2[i,8] <- round(exp(MR_Egger@CIUpper.Est),n)
+    result2[i,9] <- MR_Egger@Pvalue.Est
+    result2[i,10] <- file[i]
+    result2[i,11] <- length(data$SNP)
+    result2[i,12] <- Fstat
+    result2[i,13] <- R2
+    
+    result3[i,1] <- "INT"
+    result3[i,2] <- round(MR_Egger@Intercept,n)
+    result3[i,3] <- round(MR_Egger@StdError.Int,n)
+    result3[i,4] <- round(MR_Egger@CILower.Int,n)
+    result3[i,5] <- round(MR_Egger@CIUpper.Int,n)
+    result3[i,6] <- round(exp(MR_Egger@Intercept),n)
+    result3[i,7] <- round(exp(MR_Egger@CILower.Int),n)
+    result3[i,8] <- round(exp(MR_Egger@CIUpper.Int),n)
+    result3[i,9] <- MR_Egger@Pvalue.Int
+    result3[i,10] <- file[i]
+    result3[i,11] <- length(data$SNP)
+    result3[i,12] <- Fstat
+    result3[i,13] <- R2
+  }else{
+    result2[i,1] <- "EGGER"
+    result2[i,10] <- file[i]
+    result3[i,1] <- "INT"
+    result3[i,10] <- file[i]
+  }
+}
+write.table(result1,"../results/RES-IVW.csv",sep = ",",row.names = F,quote = F)
+write.table(result2,"../results/RES-MRE.csv",sep = ",",row.names = F,quote = F)
+write.table(result3,"../results/RES-MRE-INT.csv",sep = ",",row.names = F,quote = F)
+
+ 
+Codes of coloc:
+rm(list=ls())
+library(dplyr)
+library(coloc)
+setwd("E:/00000_Shared_ubantu/PWAS/")
+gwas = data.table::fread("./3.gwas-data/FL",header = T)
+head(gwas,1)
+gwas = gwas[,c("SNP","A1","A2","BETA","SE","P","FE","N")]
+gwas = gwas[,c("SNP","A1","A2","BETA","SE","P","N")]
+
+pwas = data.table::fread("./4.res-pwas/pwas_FL.csv",header = T)
+pwas = pwas[pwas$PWAS.P<0.05,]
+pwas$seq_ID <- gsub(
+  pattern = ".*/(SeqId[^/]+)\\.wgt\\.RDat$", 
+  replacement = "\\1", 
+  x = pwas$FILE
+)
+
+colocsum = data.frame()
+colocres = data.frame()
+
+for (l in 1:length(pwas$FILE)){
+  print(l)
+  pqtl = data.table::fread(sprintf("./2.pqtl-data/EA/%s.PHENO1.glm.linear",
+                                   as.character(pwas[l,24])),header = T)
+  pqtl1 = pqtl[pqtl$REF == pqtl$A1,]
+  pqtl2 = pqtl[pqtl$ALT == pqtl$A1,]
+  pqtl1 = pqtl1[,c("ID","#CHROM","POS","REF","ALT",
+                   "BETA","SE","P","OBS_CT","A1_FREQ")]
+  colnames(pqtl1) = c("SNP","CHR","BP","A1","A2",
+                      "BETA","SE","P","N","MAF")
+  pqtl2 = pqtl2[,c("ID","#CHROM","POS","ALT","REF",
+                   "BETA","SE","P","OBS_CT","A1_FREQ")]
+  colnames(pqtl2) = c("SNP","CHR","BP","A1","A2",
+                      "BETA","SE","P","N","MAF")
+  pqtl = rbind(pqtl1,pqtl2)
+  
+  data = merge(pqtl,gwas,by = "SNP")
+  data = data %>% filter((A1.x==A1.y & A2.x==A2.y)|(A1.x==A2.y & A2.x==A1.y)) 
+  data = data %>% mutate(BETA.y = ifelse(A1.x==A1.y,BETA.y,-BETA.y))
+  data = data[!duplicated(data$SNP),]
+  
+  data$var.x = data$SE.x**2
+  data$var.y = data$SE.y**2
+  data = data[data$var.x!=0,]
+  data = data[data$var.y!=0,]
+  
+  write.table(data,sprintf("./6.res-coloc/data/AKI-%s",
+                           pwas[l,24]),row.names = F,quote = F,sep = "\t")
+  data1 = data[,c("BETA.x","var.x","SNP")]
+  data2 = data[,c("BETA.y","var.y","SNP")]
+  colnames(data1) = c("beta","varbeta","snp")
+  colnames(data2) = c("beta","varbeta","snp")
+  data1 = as.list(data1)
+  data2 = as.list(data2)
+  #data2$N = N
+  #data2$s = S
+  data1$type = "cc"
+  data2$type = "cc"
+  coloc = coloc.abf(data1,data2,p1=1e-4,p2=1e-4,p12=1e-5)
+  coloc_sum = as.data.frame(t(coloc$summary))
+  coloc_res = coloc$results
+  coloc_sum$seqID = as.character(pwas[l,24])
+  coloc_res$seqID = as.character(pwas[l,24])
+  coloc_sum$gene = as.character(pwas[l,4])
+  coloc_res$gene = as.character(pwas[l,4])
+  colocsum = rbind(colocsum,coloc_sum)
+  colocres = rbind(colocres,coloc_res)
+}
+
+colocsum$PP3_4 <- colocsum$PP.H3.abf+colocsum$PP.H4.abf
+write.table(colocsum,"./6.res-coloc/AKI-SUM.csv",sep = ",",
+            row.names = F,quote = F)
+write.table(colocres,"./6.res-coloc/AKI-RES.csv",sep = ",",
+            row.names = F,quote = F)
